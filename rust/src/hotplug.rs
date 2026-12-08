@@ -53,6 +53,44 @@ pub fn parse(message: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Portable hotplug source for platforms without uevents (Windows): polls the
+/// USB bus once per `interval` and reports `add`/`remove` when the number of
+/// bridge ends changes.
+pub struct PollSource {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PollSource {
+    pub fn start(mut cb: Box<dyn FnMut(&str) + Send>, interval: std::time::Duration, count: fn() -> usize) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let mut last = count();
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(interval);
+                let now = count();
+                if now > last {
+                    cb("add");
+                } else if now < last {
+                    cb("remove");
+                }
+                last = now;
+            }
+        });
+        Self { stop, thread: Some(thread) }
+    }
+}
+
+impl crate::daemon::HotplugSource for PollSource {
+    fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +131,27 @@ mod tests {
         assert_eq!(parse(b""), None);
         assert_eq!(parse(b"add@/x\0SUBSYSTEM=usb\0DEVTYPE=usb_device\0ACTION=add\0\0"), None);
         assert_eq!(parse(b"add@/x\0SUBSYSTEM=usb\0DEVTYPE=usb_device\0ACTION=add\0PRODUCT=zz/yy\0"), None);
+    }
+
+    #[test]
+    fn poll_source_reports_count_changes() {
+        use crate::daemon::HotplugSource;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        static N: AtomicUsize = AtomicUsize::new(1);
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let s2 = seen.clone();
+        let mut src = PollSource::start(
+            Box::new(move |a| s2.lock().unwrap().push(a.to_string())),
+            std::time::Duration::from_millis(10),
+            || N.load(Ordering::SeqCst),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        N.store(2, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        N.store(1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        src.stop();
+        assert_eq!(*seen.lock().unwrap(), vec!["add", "remove"]);
     }
 }

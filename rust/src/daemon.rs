@@ -220,9 +220,9 @@ pub type RunnerMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn Ru
 pub type EndsFind = Box<dyn FnMut() -> Vec<Box<dyn End>>>;
 pub type LinkMake =
     Box<dyn FnMut(Box<dyn End>, bool, Box<dyn FnMut(u32, u32, &[u8]) + Send>, Box<dyn FnMut(&str) + Send>) -> Box<dyn Link>>;
-type ClipboardMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn ClipboardLike>>;
+pub type ClipboardMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn ClipboardLike>>;
 type TransfersMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn TransfersLike>>;
-type HotplugMake = Box<dyn FnMut(Box<dyn FnMut(&str)>) -> Box<dyn HotplugSource>>;
+pub type HotplugMake = Box<dyn FnMut(Box<dyn FnMut(&str) + Send>) -> Box<dyn HotplugSource>>;
 
 /// The claimed bridge end, shared with the runner's report closure and the
 /// control threads so no self-referential borrow is needed.
@@ -330,14 +330,26 @@ struct ControlServer {
     stop: Arc<Mutex<bool>>,
 }
 
+/// Unix-domain sockets: std on Unix, `uds_windows` (AF_UNIX, Windows 10 1803+) on Windows.
+#[cfg(unix)]
+pub(crate) use std::os::unix::net as unet;
+#[cfg(windows)]
+pub(crate) use uds_windows as unet;
+
 fn now_mono() -> f64 {
     crate::link::now_mono()
 }
 
 pub fn runtime_dir() -> PathBuf {
+    #[cfg(unix)]
     let base = std::env::var("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(format!("/tmp/openaten-{}", unsafe { libc::getuid() })));
+    // Windows has no runtime dir; %LOCALAPPDATA% is per-user and not roamed.
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     base.join("openaten")
 }
 
@@ -853,7 +865,7 @@ impl Daemon {
         }
         let sock = self.dir.join("ctl.sock");
         let _ = std::fs::remove_file(&sock);
-        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let listener = unet::UnixListener::bind(&sock).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -881,7 +893,7 @@ impl Daemon {
         self.start_server();
         if let Some(mut mk) = self.hotplug.take() {
             let commands = self.commands.clone();
-            let cb: Box<dyn FnMut(&str)> = Box::new(move |a| {
+            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |a| {
                 let action = a.to_string();
                 commands.lock().unwrap().push_back(Command::Hotplug(action));
             });
@@ -909,7 +921,7 @@ impl Daemon {
 
 /// Accept control-socket connections until the daemon stops.
 fn serve_loop(
-    listener: std::os::unix::net::UnixListener,
+    listener: unet::UnixListener,
     commands: Arc<Mutex<VecDeque<Command>>>,
     server: Arc<ControlServer>,
     dir: PathBuf,
@@ -1028,7 +1040,7 @@ pub fn request(cmd: &str, fields: &[(&str, Value)], timeout: f64) -> Result<Valu
 
 /// Like [`request`] but to a specific control socket (tests use a temp dir).
 pub fn request_to(sock: &Path, cmd: &str, fields: &[(&str, Value)], timeout: f64) -> Result<Value, String> {
-    let mut stream = std::os::unix::net::UnixStream::connect(sock)
+    let mut stream = unet::UnixStream::connect(sock)
         .map_err(|e| format!("connect: {e}"))?;
     stream.set_write_timeout(Some(std::time::Duration::from_secs_f64(timeout))).ok();
     stream.set_read_timeout(Some(std::time::Duration::from_secs_f64(timeout))).ok();
@@ -1580,7 +1592,7 @@ mod tests {
         h.d_mut().client_timeout = 0.2;
         h.d_mut().start_server();
         let sock = h.dir().join("ctl.sock");
-        let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let mut s = unet::UnixStream::connect(&sock).unwrap();
         s.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
         let mut buf = Vec::new();
         let mut byte = [0u8; 1];

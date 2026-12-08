@@ -395,6 +395,18 @@ pub fn cmd_daemon(args: &Args) -> i32 {
         ends.sort_by_key(|e| e.port());
         ends
     });
+    #[cfg(windows)]
+    let make_runner: daemon::RunnerMake = {
+        let hotkey = args.hotkey.clone();
+        Box::new(move |send| match crate::win::WinRunner::new(send, &hotkey, Box::new(|| !crate::usb::find_ends().is_empty())) {
+            Ok(r) => Box::new(r) as Box<dyn daemon::Runner>,
+            Err(e) => {
+                eprintln!("openaten: cannot start input capture: {e}");
+                Box::new(daemon::NullRunner)
+            }
+        })
+    };
+    #[cfg(not(windows))]
     let make_runner: daemon::RunnerMake = Box::new(|_send| Box::new(daemon::NullRunner));
     let make_link: Option<daemon::LinkMake> = if args.role.is_some() {
         Some(Box::new(|end, master, on_message, mut on_error| {
@@ -419,6 +431,31 @@ pub fn cmd_daemon(args: &Args) -> i32 {
     } else {
         None
     };
+    #[cfg(windows)]
+    let (make_clipboard, warp, hotplug): (Option<daemon::ClipboardMake>, Box<dyn crate::warp::Warp>, Option<daemon::HotplugMake>) = (
+        args.clipboard.then(|| {
+            Box::new(|send: Box<dyn FnMut(&[u8]) -> bool>| {
+                Box::new(daemon::ClipboardBox {
+                    inner: crate::clipboard::ClipboardSync::new(
+                        send,
+                        Box::new(crate::win::clipboard_read),
+                        Box::new(|c| crate::win::clipboard_write(c)),
+                        crate::clipboard::MAX_BYTES,
+                        0.5,
+                        Box::new(crate::link::now_mono),
+                    ),
+                }) as Box<dyn daemon::ClipboardLike>
+            }) as daemon::ClipboardMake
+        }),
+        Box::new(crate::win::WinWarp),
+        Some(Box::new(|cb| {
+            Box::new(crate::hotplug::PollSource::start(cb, std::time::Duration::from_secs(1), || crate::usb::find_ends().len()))
+                as Box<dyn daemon::HotplugSource>
+        })),
+    );
+    #[cfg(not(windows))]
+    let (make_clipboard, warp, hotplug): (Option<daemon::ClipboardMake>, Box<dyn crate::warp::Warp>, Option<daemon::HotplugMake>) =
+        (None, Box::new(crate::warp::NullWarp), None);
     let mut d = daemon::Daemon::new(
         dir,
         make_runner,
@@ -427,11 +464,15 @@ pub fn cmd_daemon(args: &Args) -> i32 {
         args.hotkey.clone(),
         args.role.clone(),
         make_link,
-        None, // make_clipboard
+        make_clipboard,
         None, // make_transfers
-        Box::new(crate::warp::NullWarp),
-        None, // hotplug
+        warp,
+        hotplug,
     );
+    #[cfg(windows)]
+    {
+        d.uinput_probe = Box::new(|| "ok".to_string()); // no uinput on Windows: SetCursorPos needs no permission
+    }
     d.run()
 }
 

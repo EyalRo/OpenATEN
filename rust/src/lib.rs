@@ -10,6 +10,8 @@ pub mod config;
 pub mod control;
 pub mod daemon;
 pub mod errors;
+pub mod forward;
+pub mod hid;
 pub mod hotplug;
 pub mod link;
 pub mod log;
@@ -17,6 +19,10 @@ pub mod protocol;
 pub mod transfer;
 pub mod usb;
 pub mod warp;
+pub mod wincompat;
+
+#[cfg(windows)]
+pub mod win;
 
 #[cfg(test)]
 mod fake_transport;

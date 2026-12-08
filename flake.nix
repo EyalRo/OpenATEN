@@ -50,6 +50,17 @@
           buildInputs = [ pkgs.libusb1 ];
           meta.mainProgram = "openaten";
         };
+        # Windows build of the Rust core, cross-compiled from Linux (mingw-w64). libusb comes from the cross package set.
+        rust-core-windows = pkgs.pkgsCross.mingwW64.rustPlatform.buildRustPackage {
+          pname = "openaten-core-windows";
+          version = (builtins.fromTOML (builtins.readFile ./rust/Cargo.toml)).package.version;
+          src = ./rust;
+          cargoLock.lockFile = ./rust/Cargo.lock;
+          nativeBuildInputs = [ pkgs.pkgsCross.mingwW64.buildPackages.pkg-config ];
+          buildInputs = [ pkgs.pkgsCross.mingwW64.libusb1 pkgs.pkgsCross.mingwW64.windows.pthreads ];
+          doCheck = false;  # test binaries are Windows executables; they run in the Windows VM instead
+          meta.mainProgram = "openaten";
+        };
         # Border strips (`openaten strip`): GTK4 + gtk4-layer-shell. gtk4-layer-shell must be preloaded before libwayland-client, so this
         # lives in its own wrapper instead of slowing down the daemon.
         strip =
