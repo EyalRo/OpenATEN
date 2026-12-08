@@ -976,9 +976,9 @@ impl<SendFn: FnMut(&[u8]) -> bool> TransferManager<SendFn> {
 }
 
 fn new_id() -> String {
-    use getrandom::getrandom;
+    use getrandom::fill;
     let mut buf = [0u8; 8];
-    let _ = getrandom(&mut buf);
+    let _ = fill(&mut buf);
     buf.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
