@@ -39,6 +39,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+evdev = "0.13.2"
+
 [profile.release]
 lto = true
 strip = true

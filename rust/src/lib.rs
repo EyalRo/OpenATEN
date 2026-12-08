@@ -23,6 +23,9 @@ pub mod usb;
 pub mod warp;
 pub mod wincompat;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 #[cfg(windows)]
 pub mod win;
 

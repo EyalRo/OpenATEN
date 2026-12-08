@@ -25,6 +25,30 @@ impl Warp for NullWarp {
     }
 }
 
+/// One warp backend shared by the daemon and the edge switch (both place the local pointer).
+#[derive(Clone)]
+pub struct SharedWarp(pub std::rc::Rc<std::cell::RefCell<Box<dyn Warp>>>);
+
+impl SharedWarp {
+    pub fn new(inner: Box<dyn Warp>) -> Self {
+        Self(std::rc::Rc::new(std::cell::RefCell::new(inner)))
+    }
+}
+
+impl Warp for SharedWarp {
+    fn name(&self) -> &str {
+        // the name is a static label of the backend; leak-free by matching the known names
+        match self.0.borrow().name() {
+            "uinput" => "uinput",
+            "windows" => "windows",
+            _ => "none",
+        }
+    }
+    fn place(&mut self, x: f64, y: f64) -> bool {
+        self.0.borrow_mut().place(x, y)
+    }
+}
+
 pub const UINPUT: &str = "/dev/uinput";
 pub const ABS_MAX: i64 = 65535; // range of the virtual absolute axes
 

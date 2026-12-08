@@ -5,6 +5,8 @@
 //! are wired to the injected traits in this crate; the core protocol/daemon
 //! logic is fully ported.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use crate::config;
 use crate::daemon;
 use crate::link::LinkSession;
@@ -229,7 +231,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     }
     match args.cmd.as_str() {
         "list" | "state" => {}
-        "daemon" => {
+        "daemon" | "layout" | "warp-test" => {
             while i < argv.len() {
                 let a = &argv[i];
                 match a.as_str() {
@@ -373,6 +375,8 @@ pub fn run(argv: &[String]) -> i32 {
         "ctl" => cmd_ctl(&args),
         "send" => cmd_send(&args),
         "daemon" => cmd_daemon(&args),
+        "layout" => cmd_layout(&args),
+        "warp-test" => cmd_warp_test(&args),
         _ => EXIT_USAGE,
     }
 }
@@ -395,19 +399,24 @@ pub fn cmd_daemon(args: &Args) -> i32 {
         ends.sort_by_key(|e| e.port());
         ends
     });
-    #[cfg(windows)]
+    let edges = match load_edges(args) {
+        Ok(e) => e,
+        Err(msg) => {
+            eprintln!("openaten: {msg}");
+            return 1;
+        }
+    };
+    let backend: Box<dyn crate::warp::Warp> = platform_warp(&args.warp, edges.as_ref());
+    let shared = crate::warp::SharedWarp::new(backend);
+    if let Some(e) = &edges {
+        e.borrow_mut().warp = Some(Box::new(shared.clone()));
+    }
     let make_runner: daemon::RunnerMake = {
         let hotkey = args.hotkey.clone();
-        Box::new(move |send| match crate::win::WinRunner::new(send, &hotkey, Box::new(|| !crate::usb::find_ends().is_empty())) {
-            Ok(r) => Box::new(r) as Box<dyn daemon::Runner>,
-            Err(e) => {
-                eprintln!("openaten: cannot start input capture: {e}");
-                Box::new(daemon::NullRunner)
-            }
-        })
+        let max_active = (args.max_active > 0.0).then_some(args.max_active);
+        let edges = edges.clone();
+        Box::new(move |send| platform_runner(send, &hotkey, max_active, edges.clone()))
     };
-    #[cfg(not(windows))]
-    let make_runner: daemon::RunnerMake = Box::new(|_send| Box::new(daemon::NullRunner));
     let make_link: Option<daemon::LinkMake> = if args.role.is_some() {
         Some(Box::new(|end, master, on_message, mut on_error| {
             let transport = match end.into_transport() {
@@ -431,9 +440,103 @@ pub fn cmd_daemon(args: &Args) -> i32 {
     } else {
         None
     };
+    let (make_clipboard, hotplug) = platform_services(args);
+    let mut d = daemon::Daemon::new(
+        dir,
+        make_runner,
+        find_ends,
+        args.port.clone(),
+        args.hotkey.clone(),
+        args.role.clone(),
+        make_link,
+        make_clipboard,
+        None, // make_transfers
+        Box::new(shared),
+        hotplug,
+    );
+    if let Some(e) = &edges {
+        let e = e.clone();
+        d.set_entry_point(Box::new(move |key, row| e.borrow().entry_point(key, row)));
+    }
     #[cfg(windows)]
-    let (make_clipboard, warp, hotplug): (Option<daemon::ClipboardMake>, Box<dyn crate::warp::Warp>, Option<daemon::HotplugMake>) = (
-        args.clipboard.then(|| {
+    {
+        d.uinput_probe = Box::new(|| "ok".to_string()); // no uinput on Windows: SetCursorPos needs no permission
+    }
+    d.run()
+}
+
+/// The edge hand-off configured by --screens or the default screens.toml, or `None` when there is none.
+fn load_edges(args: &Args) -> Result<Option<Rc<RefCell<crate::edges::EdgeSwitch>>>, String> {
+    let path = args.screens.clone().unwrap_or_else(crate::edges::default_path);
+    if !path.exists() {
+        if args.screens.is_some() {
+            return Err(format!("screen layout not found: {}", path.display()));
+        }
+        return Ok(None);
+    }
+    let sw = crate::edges::load(&path, None, None).map_err(|e| format!("{}: {e}", path.display()))?;
+    eprintln!("openaten: edge hand-off on ({} border(s) from {}); push the pointer into a screen edge once to calibrate", sw.keys().len(), path.display());
+    Ok(Some(Rc::new(RefCell::new(sw))))
+}
+
+#[cfg(target_os = "linux")]
+fn platform_warp(kind: &str, edges: Option<&Rc<RefCell<crate::edges::EdgeSwitch>>>) -> Box<dyn crate::warp::Warp> {
+    crate::linux::make_warp(kind, edges.map(|e| e.borrow().local_box()))
+}
+#[cfg(windows)]
+fn platform_warp(_kind: &str, _edges: Option<&Rc<RefCell<crate::edges::EdgeSwitch>>>) -> Box<dyn crate::warp::Warp> {
+    Box::new(crate::win::WinWarp)
+}
+#[cfg(not(any(target_os = "linux", windows)))]
+fn platform_warp(_kind: &str, _edges: Option<&Rc<RefCell<crate::edges::EdgeSwitch>>>) -> Box<dyn crate::warp::Warp> {
+    Box::new(crate::warp::NullWarp)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_runner(
+    send: Box<dyn FnMut(&[u8]) -> bool>,
+    hotkey: &str,
+    max_active: Option<f64>,
+    edges: Option<Rc<RefCell<crate::edges::EdgeSwitch>>>,
+) -> Box<dyn daemon::Runner> {
+    match crate::linux::EvdevRunner::new(send, hotkey, max_active, edges) {
+        Ok(r) => Box::new(r),
+        Err(e) => {
+            eprintln!("openaten: cannot start input capture: {e}");
+            Box::new(daemon::NullRunner)
+        }
+    }
+}
+#[cfg(windows)]
+fn platform_runner(
+    send: Box<dyn FnMut(&[u8]) -> bool>,
+    hotkey: &str,
+    _max_active: Option<f64>,
+    edges: Option<Rc<RefCell<crate::edges::EdgeSwitch>>>,
+) -> Box<dyn daemon::Runner> {
+    match crate::win::WinRunner::new(send, hotkey, Box::new(|| !crate::usb::find_ends().is_empty()), edges) {
+        Ok(r) => Box::new(r),
+        Err(e) => {
+            eprintln!("openaten: cannot start input capture: {e}");
+            Box::new(daemon::NullRunner)
+        }
+    }
+}
+#[cfg(not(any(target_os = "linux", windows)))]
+fn platform_runner(
+    _send: Box<dyn FnMut(&[u8]) -> bool>,
+    _hotkey: &str,
+    _max_active: Option<f64>,
+    _edges: Option<Rc<RefCell<crate::edges::EdgeSwitch>>>,
+) -> Box<dyn daemon::Runner> {
+    Box::new(daemon::NullRunner)
+}
+
+/// Clipboard and hotplug services for this platform.
+fn platform_services(args: &Args) -> (Option<daemon::ClipboardMake>, Option<daemon::HotplugMake>) {
+    #[cfg(windows)]
+    {
+        let clip = args.clipboard.then(|| {
             Box::new(|send: Box<dyn FnMut(&[u8]) -> bool>| {
                 Box::new(daemon::ClipboardBox {
                     inner: crate::clipboard::ClipboardSync::new(
@@ -446,34 +549,85 @@ pub fn cmd_daemon(args: &Args) -> i32 {
                     ),
                 }) as Box<dyn daemon::ClipboardLike>
             }) as daemon::ClipboardMake
-        }),
-        Box::new(crate::win::WinWarp),
-        Some(Box::new(|cb| {
+        });
+        let hot: Option<daemon::HotplugMake> = Some(Box::new(|cb| {
             Box::new(crate::hotplug::PollSource::start(cb, std::time::Duration::from_secs(1), || crate::usb::find_ends().len()))
                 as Box<dyn daemon::HotplugSource>
-        })),
-    );
-    #[cfg(not(windows))]
-    let (make_clipboard, warp, hotplug): (Option<daemon::ClipboardMake>, Box<dyn crate::warp::Warp>, Option<daemon::HotplugMake>) =
-        (None, Box::new(crate::warp::NullWarp), None);
-    let mut d = daemon::Daemon::new(
-        dir,
-        make_runner,
-        find_ends,
-        args.port.clone(),
-        args.hotkey.clone(),
-        args.role.clone(),
-        make_link,
-        make_clipboard,
-        None, // make_transfers
-        warp,
-        hotplug,
-    );
-    #[cfg(windows)]
-    {
-        d.uinput_probe = Box::new(|| "ok".to_string()); // no uinput on Windows: SetCursorPos needs no permission
+        }));
+        (clip, hot)
     }
-    d.run()
+    #[cfg(target_os = "linux")]
+    {
+        let _ = args; // the Linux clipboard backend (wl-clipboard / xclip) is not wired yet
+        let hot: Option<daemon::HotplugMake> = Some(Box::new(|cb| match crate::linux::NetlinkSource::start(cb) {
+            Some(s) => Box::new(s) as Box<dyn daemon::HotplugSource>,
+            None => Box::new(NoHotplug),
+        }));
+        (None, hot)
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = args;
+        (None, None)
+    }
+}
+
+/// Stand-in when netlink hotplug is unavailable; the daemon's retry backoff covers reconnects.
+#[allow(dead_code)]
+struct NoHotplug;
+impl daemon::HotplugSource for NoHotplug {
+    fn stop(&mut self) {}
+}
+
+/// Print the borders derived from the screen layout.
+fn cmd_layout(args: &Args) -> i32 {
+    let path = args.screens.clone().unwrap_or_else(crate::edges::default_path);
+    let sw = match crate::edges::load(&path, None, None) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("{}: {e}", path.display());
+            return 1;
+        }
+    };
+    for line in sw.describe() {
+        println!("{line}");
+    }
+    0
+}
+
+/// Move the pointer to a few places through the uinput warp so you can watch it work.
+#[cfg(target_os = "linux")]
+fn cmd_warp_test(args: &Args) -> i32 {
+    let edges = match load_edges(args) {
+        Ok(Some(e)) => e,
+        Ok(None) => {
+            println!("no screen layout (screens.toml): the warp needs to know this computer's screens");
+            return 1;
+        }
+        Err(e) => {
+            println!("{e}");
+            return 1;
+        }
+    };
+    let b = edges.borrow().local_box();
+    let mut backend = crate::linux::make_warp("uinput", Some(b));
+    if backend.name() != "uinput" {
+        println!("cannot use /dev/uinput ({}); see docs/setup.md, Pointer warp", crate::warp::uinput_state(crate::warp::UINPUT));
+        return 1;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500)); // let the compositor notice the new device
+    let (l, t, r, bm) = b;
+    for (name, x, y) in [("top-left", l, t), ("top-right", r - 1.0, t), ("bottom-right", r - 1.0, bm - 1.0), ("bottom-left", l, bm - 1.0), ("centre", (l + r) / 2.0, (t + bm) / 2.0)] {
+        println!("-> {name} ({x:.0}, {y:.0})");
+        backend.place(x, y);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    0
+}
+#[cfg(not(target_os = "linux"))]
+fn cmd_warp_test(_args: &Args) -> i32 {
+    println!("warp-test needs /dev/uinput and only exists on Linux");
+    1
 }
 
 /// A no-op [`daemon::Link`] for when a claimed end has no usable transport

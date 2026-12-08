@@ -252,6 +252,26 @@ impl EdgeSwitch {
         })
     }
 
+    /// One line per border: how to leave this computer's screens and where you arrive.
+    pub fn describe(&self) -> Vec<String> {
+        self.pairs
+            .iter()
+            .map(|(l, r)| {
+                let axis = ['x', 'y'][l.axis];
+                let other = ['x', 'y'][1 - l.axis];
+                format!(
+                    "leave via {axis}{} at {axis}={}, {other} {}..{}: into {}; back from {}",
+                    if l.sign > 0 { '+' } else { '-' },
+                    l.line,
+                    l.lo,
+                    l.hi,
+                    l.far,
+                    r.far
+                )
+            })
+            .collect()
+    }
+
     pub fn state(&self) -> &'static str {
         if self.local.known() {
             "ready"
@@ -469,6 +489,11 @@ mod tests {
         let (l, r) = &pairs[0];
         assert_eq!((l.axis, l.sign, l.line, l.lo, l.hi), (0, 1, 1920.0, 0.0, 1080.0));
         assert_eq!((r.axis, r.sign, r.far.as_str()), (0, -1, "eDP-1"));
+    }
+
+    #[test]
+    fn describes_the_borders() {
+        assert_eq!(switch().describe(), vec!["leave via x+ at x=1920, y 0..1080: into DP-1; back from eDP-1"]);
     }
 
     #[test]

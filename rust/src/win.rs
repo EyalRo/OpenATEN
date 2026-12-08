@@ -250,10 +250,16 @@ pub struct WinRunner {
     hotkey: String,
     error: Rc<RefCell<Option<String>>>,
     abort: Rc<Cell<bool>>,
+    edges: Option<Rc<RefCell<crate::edges::EdgeSwitch>>>,
 }
 
 impl WinRunner {
-    pub fn new(send: Box<dyn FnMut(&[u8]) -> bool>, hotkey: &str, bridge_present: Box<dyn Fn() -> bool>) -> Result<Self, String> {
+    pub fn new(
+        send: Box<dyn FnMut(&[u8]) -> bool>,
+        hotkey: &str,
+        bridge_present: Box<dyn Fn() -> bool>,
+        edges: Option<Rc<RefCell<crate::edges::EdgeSwitch>>>,
+    ) -> Result<Self, String> {
         let error = Rc::new(RefCell::new(None));
         let abort = Rc::new(Cell::new(false));
         let send = Rc::new(RefCell::new(send));
@@ -268,8 +274,9 @@ impl WinRunner {
             }
         });
         let on_state: Box<dyn FnMut(bool)> = Box::new(|grabbed| GRAB.store(grabbed, Ordering::SeqCst));
-        let fwd = Forwarder::new(report, hotkey, on_state, Box::new(keys_down), bridge_present)?;
-        Ok(Self { fwd, rx: None, thread_id: 0, thread: None, hotkey: hotkey.to_string(), error, abort })
+        let mut fwd = Forwarder::new(report, hotkey, on_state, Box::new(keys_down), bridge_present)?;
+        fwd.edges = edges.clone();
+        Ok(Self { edges, fwd, rx: None, thread_id: 0, thread: None, hotkey: hotkey.to_string(), error, abort })
     }
 }
 
@@ -318,13 +325,20 @@ impl Runner for WinRunner {
         self.note_refusal();
     }
 
+    fn border_pushed(&mut self, border: &str, row: f64) {
+        let pushed = self.edges.as_ref().is_some_and(|e| e.borrow_mut().border_pushed(border, row));
+        if pushed {
+            self.fwd.request(true);
+        }
+    }
+
     fn status(&self) -> RunnerStatus {
         RunnerStatus {
             forwarding: self.fwd.forwarding(),
             pending: self.fwd.desired != self.fwd.active,
             devices: if self.rx.is_some() { vec!["keyboard".into(), "mouse".into()] } else { Vec::new() },
             hotkey: self.hotkey.clone(),
-            edges: "off".into(),
+            edges: self.edges.as_ref().map(|e| e.borrow().state().to_string()).unwrap_or_else(|| "off".into()),
             error: self.error.borrow().clone(),
         }
     }
