@@ -1,18 +1,6 @@
-__pycache__/
-*.pyc
-.venv/
-*.egg-info/
-build/
-dist/
-.pytest_cache/
 *.log
 *.iso
 *.qcow2
-.coverage
-htmlcov/
-.mypy_cache/
-.ruff_cache/
-.hypothesis/
 result
 
 # Rust core crate

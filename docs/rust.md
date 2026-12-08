@@ -1,25 +1,21 @@
-# Rust core port
+# Rust implementation
 
-A standalone Rust reimplementation of OpenATEN's **core daemon and CLI** lives in
-[`rust/`](../rust/), next to the Python reference. It is a faithful port of the parts
-that do not need live hardware: the wire protocol, the reliable link, the application
-protocols, the daemon, the config loader and the `list`/`state`/`daemon`/`send`/`ctl`
-commands. The USB transport (`05e3:0627`, bulk-only via libusb) is ported too and wired
-into `list`/`state`/`daemon`; the remaining hardware-bound layer (evdev runner, uinput
-warp backend, netlink hotplug, GTK strips) is still left out and plugs in through the
-traits described below.
+OpenATEN is a single Rust crate, [`rust/`](../rust/) (`openaten-core`, binary `openaten`),
+for Linux and Windows. It covers the wire protocol, the reliable link, the application
+protocols, the daemon, the config loader, the USB transport (`05e3:0627`, bulk-only via
+libusb), input forwarding (evdev on Linux, low-level hooks on Windows), edge hand-off, the
+border strips (feature `strip`, GTK4 layer-shell), clipboard and file transfer, and the
+`list`/`state`/`daemon`/`send`/`ctl`/`forward`/`layout`/`warp-test`/`loopback`/`link` commands.
+The earlier Python implementation was removed after 0.3.0; the wire formats and the control
+socket's JSON replies are unchanged.
 
-The crate is `openaten-core` (a library) plus an `openaten` binary. All unit tests run
-without hardware (`cargo test`, 109 tests).
+All unit tests run without hardware (`cargo test`).
 
 ## Status
 
-**Experimental.** The core logic is ported and unit-tested against the same fake transport
-the Python tests use, and the USB transport has been exercised against a live switch
-(`openaten list` enumerates a real bridge end). The full `daemon` link session has **not**
-yet been validated end-to-end against a switch with the other side live. Nothing here
-changes the wire formats or the control socket's JSON replies defined by the Python
-reference.
+**Experimental.** The USB transport has been exercised against a live switch. The Linux
+input backends (evdev, uinput, netlink) and the Windows backends are not yet validated
+end-to-end against a switch with the other side live.
 
 ## Where things are
 
@@ -39,25 +35,20 @@ reference.
 | `cli.rs` | argument parsing and the `list`/`state`/`daemon`/`send`/`ctl` commands |
 | `log.rs` | structured logging levels |
 
-The Python modules that have **no** Rust counterpart (`hid.py`, `edges.py`,
-`forward.py`, `outputs.py`, `strip.py`, `noctalia/`, `selftest.py`, `ends.py`) stay Python:
-they need a real switch, a display, or the window system. `usb.py` **is** ported
-(`rust/src/usb.rs`); `ends.py`'s open/close bookkeeping is folded into the daemon's
-`EndHandle`.
 
 ## Hardware plug-in seams
 
 The daemon never touches hardware directly; every device-facing dependency is injected as a
 trait object at construction, so the whole core runs and is tested with no devices present.
 
-| Trait / seam | Python equivalent | Hardware backend to write |
-|---|---|---|
-| `End` | `BridgeEnd` (`usb.py`) | ✅ ported (`usb.rs`): libusb bulk-only transport, `05e3:0627` |
-| `Runner` | `EvdevRunner` / `Forwarder` (`forward.py`) | evdev capture and injection |
-| `Warp` | `Warp` (`warp.py`) | uinput absolute pointer |
-| `HotplugSource` | `hotplug.py` | kernel uevent netlink listener |
-| `ClipboardLike` / `TransfersLike` | `clipboard.py` / `transfer.py` | host clipboard backends |
-| `Link` | `LinkSession` (`link.py`) | built-in; the daemon drives it with `UsbLink`; a `FakeLink` drives the tests |
+| Trait / seam | Backend |
+|---|---|
+| `End` |`usb.rs`: libusb bulk-only transport, `05e3:0627` |
+| `Runner` | evdev capture and injection |
+| `Warp` | uinput absolute pointer |
+| `HotplugSource` | kernel uevent netlink listener |
+| `ClipboardLike` / `TransfersLike` | host clipboard backends |
+| `Link` | built-in; the daemon drives it with `UsbLink`; a `FakeLink` drives the tests |
 
 The daemon ships a no-op `NullRunner`/`NullWarp` so it still runs the core loop (creates
 `ctl.sock` and `status.json`) with no bridge attached. With a bridge present and a `--role`,

@@ -5,26 +5,26 @@ OpenATEN is experimental research code; small, well-tested changes are easiest t
 ## Setup and checks
 
 ```sh
-pip install -e ".[dev]"
-pre-commit install            # optional: runs ruff on commit
-ruff check . && mypy && pytest
+nix flake check               # builds everything and runs the test suite
+# or, in a dev shell (nix develop):
+cd rust && cargo test
 ```
 
-Tests that need a real switch are marked `hardware` and skipped by default; run them with `pytest -m hardware` (both upstream ports connected,
+Tests that need a real switch live behind the `openaten loopback` and `openaten link` commands (both upstream ports connected,
 see [docs/hardware.md](docs/hardware.md) for the hazards).
 
-CI runs the same checks on Python 3.10-3.12. The tests use a fake transport that models the firmware's turn-taking, so they need no hardware.
+CI runs `nix flake check` and builds the Linux and Windows binaries. The tests use a fake transport that models the firmware's turn-taking, so they need no hardware.
 
 ## Layout
 
 | Layer | Modules |
 |---|---|
-| USB transport and packet formats | `usb.py`, `protocol.py` |
-| Reliable link | `link.py` |
-| Input capture and injection | `hid.py`, `forward.py`, `edges.py` |
-| Hand-off between computers | `control.py` |
-| Background service and UI | `daemon.py`, `strip.py`, `noctalia/` |
-| Command line and hardware self-tests | `cli.py`, `selftest.py`, `ends.py` |
+| USB transport and packet formats | `usb.rs`, `protocol.rs` |
+| Reliable link | `link.rs` |
+| Input capture and injection | `hid.rs`, `forward.rs`, `edges.rs` |
+| Hand-off between computers | `control.rs` |
+| Background service and UI | `daemon.rs`, `strip.rs`, `noctalia/` |
+| Command line and hardware self-tests | `cli.rs`, `selftest.rs` |
 
 Keep lower layers free of imports from higher ones, and keep hardware access behind the `Transport` / bridge-end seams so the logic stays testable.
 
@@ -43,8 +43,6 @@ in [docs/design.md](docs/design.md); individual tasks are GitHub issues.
 
 ## Releasing
 
-1. Bump `version` in `pyproject.toml` (the package and the Nix flake read it from there) and move the CHANGELOG's "Unreleased" entries under the new version.
-2. Merge, then tag `vX.Y.Z` on `main` and push the tag. The `Release` workflow checks that the tag equals the package version, runs the checks,
-   builds, and creates the GitHub release with the sdist and wheel attached.
-3. PyPI (one-time set-up, then automatic): on pypi.org add a *trusted publisher* for this repository (workflow `release.yml`, environment `pypi`),
-   create the `pypi` environment in the repository settings, and set the repository variable `PUBLISH_TO_PYPI` to `true`. Until then the `publish` job is skipped.
+1. Bump `version` in `rust/Cargo.toml` (the Nix flake reads it from there) and move the CHANGELOG's "Unreleased" entries under the new version.
+2. Merge, then tag `vX.Y.Z` on `main` and push the tag. The `Release` workflow checks that the tag equals the crate version,
+   builds the Linux and Windows binaries, and creates the GitHub release with both attached.

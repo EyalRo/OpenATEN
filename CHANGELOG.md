@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## Unreleased
 
+### Removed
+- The Python implementation (`src/`, `tests/`, `pyproject.toml`) and its CI jobs, PyPI publishing and CodeQL-for-Python. The Rust binary is the only implementation and now has the Linux backends too (evdev capture, uinput warp, netlink hotplug, wl-clipboard/xclip, border strips, `hid`-free selftests). The Nix package and NixOS module build and run the Rust binary.
+
+### Changed
+- CI publishes exactly two artifacts, a Linux binary and a Windows binary; tagged releases attach both.
+
 ## 0.3.0 - 2026-12-07
 
 ### Added

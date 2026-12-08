@@ -86,7 +86,7 @@ candidates. Nothing public confirms their chip, USB IDs or protocol, so OpenATEN
 If you own one, run `lsusb -v` with both hosts connected and open an issue with the output. The signs of a match are a Genesys
 hub (`05e3:0625`/`0626`) with two upstream ports, an extra `05e3:0627`-style "USB Storage" device with a mass-storage plus HID
 interface, and an INQUIRY response carrying the vendor bytes described above. A different USB ID would need a code change, since
-`src/openaten/usb.py` matches only `05e3:0627`.
+`src/openaten/usb.rs` matches only `05e3:0627`.
 
 ## Notes on the vendor software
 

@@ -8,65 +8,30 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Tag must match the package version
+      - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+      - name: Tag must match the crate version
+        run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -n1)" = "${GITHUB_REF_NAME}"
+      - run: nix build .#default --print-build-logs
+      - name: Package
         run: |
-          pip install -e .
-          test "v$(python -c 'import openaten; print(openaten.__version__)')" = "${GITHUB_REF_NAME}"
-      - run: pip install -e ".[dev]" build
-      - run: ruff check . && mypy && pytest -q
-      - run: python -m build
+          mkdir openaten-linux
+          cp -L result/bin/openaten openaten-linux/openaten
+          chmod u+w openaten-linux/openaten
+          nix shell nixpkgs#patchelf -c patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 --remove-rpath openaten-linux/openaten
+          tar -C openaten-linux -czf "openaten-linux-x86_64-${GITHUB_REF_NAME}.tar.gz" openaten
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
-          path: dist/
+          name: release-linux
+          path: openaten-linux-x86_64-*.tar.gz
 
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: dist/
-      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
-        with:
-          files: dist/*
-          generate_release_notes: true
-
-  # Publishes to PyPI only once a trusted publisher is configured for this workflow and the repository variable PUBLISH_TO_PYPI is "true"
-  # (see CONTRIBUTING.md, "Releasing"); until then tagging just creates the GitHub release.
-  publish:
-    needs: build
-    if: vars.PUBLISH_TO_PYPI == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: pypi
-    permissions:
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: dist
-          path: dist/
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-
-  # Attaches the cross-compiled Windows build of the Rust core to the release.
   windows:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
@@ -76,6 +41,24 @@ jobs:
           mkdir openaten-windows
           cp -L result/bin/openaten.exe result/bin/libusb-1.0.dll openaten-windows/
           (cd openaten-windows && zip -q "../openaten-windows-x86_64-${GITHUB_REF_NAME}.zip" ./openaten.exe ./libusb-1.0.dll)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: openaten-windows-x86_64-*.zip
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist/
       - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
-          files: openaten-windows-x86_64-*.zip
+          files: dist/*
+          generate_release_notes: true
