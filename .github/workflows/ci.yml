@@ -13,41 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-      - run: pip install -e ".[dev]"
-      - run: ruff check .
-      - run: mypy
-      - run: pytest -q --cov --cov-report=term-missing
-
-  package:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - run: pip install build twine
-      - run: python -m build
-      - run: twine check dist/*
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist
-          path: dist/
-
-  nix:
+  check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -55,7 +21,26 @@ jobs:
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
       - run: nix flake check --print-build-logs
 
-  # Cross-compiled Windows build of the Rust core (mingw). Not run on Windows here; download the artifact to try it.
+  # The two artifacts: one Linux binary, one Windows binary.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+      - run: nix build .#default --print-build-logs
+      - name: Make the binary run outside Nix
+        run: |
+          mkdir openaten-linux
+          cp -L result/bin/openaten openaten-linux/openaten
+          chmod u+w openaten-linux/openaten
+          nix shell nixpkgs#patchelf -c patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 --remove-rpath openaten-linux/openaten
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openaten-linux-x86_64
+          path: openaten-linux/openaten
+
+  # Cross-compiled with mingw; the DLL it needs sits next to the exe.
   windows:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -63,8 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
       - run: nix build .#rust-core-windows --print-build-logs
-      - name: Collect the Windows binaries
-        run: |
+      - run: |
           mkdir openaten-windows
           cp -L result/bin/openaten.exe result/bin/libusb-1.0.dll openaten-windows/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

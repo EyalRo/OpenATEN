@@ -39,6 +39,102 @@ pub fn pick(types: &[String]) -> Option<&'static str> {
     None
 }
 
+const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Clipboard through command-line tools: `wl-clipboard` on Wayland, `xclip` on X11.
+pub struct CommandBackend {
+    wayland: bool,
+}
+
+impl CommandBackend {
+    /// The backend for this session, or `None` (with a warning) when no supported clipboard tool is available.
+    pub fn detect() -> Option<Self> {
+        let have = |tool: &str| {
+            std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file()))
+        };
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() && have("wl-paste") && have("wl-copy") {
+            return Some(Self { wayland: true });
+        }
+        if std::env::var_os("DISPLAY").is_some() && have("xclip") {
+            return Some(Self { wayland: false });
+        }
+        eprintln!("openaten: warning: clipboard sharing is on but no clipboard tool was found (install wl-clipboard for Wayland or xclip for X11)");
+        None
+    }
+
+    /// Tool output, or `None` when it exits non-zero (e.g. an empty clipboard). A missing tool or a hang is an error.
+    fn run(&self, argv: &[&str]) -> Result<Option<Vec<u8>>, String> {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", argv[0]))?;
+        let mut out = child.stdout.take().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
+            buf
+        });
+        let deadline = std::time::Instant::now() + TOOL_TIMEOUT;
+        let status = loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(s) => break s,
+                None if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{} did not answer within {}s", argv[0], TOOL_TIMEOUT.as_secs()));
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        };
+        let data = reader.join().unwrap_or_default();
+        Ok(status.success().then_some(data))
+    }
+
+    fn types(&self) -> Result<Vec<String>, String> {
+        let argv: &[&str] = if self.wayland { &["wl-paste", "--list-types"] } else { &["xclip", "-selection", "clipboard", "-o", "-t", "TARGETS"] };
+        Ok(self.run(argv)?.map(|o| String::from_utf8_lossy(&o).split_whitespace().map(String::from).collect()).unwrap_or_default())
+    }
+
+    pub fn read(&self) -> Result<Option<Clip>, String> {
+        let Some(mime) = pick(&self.types()?) else { return Ok(None) };
+        let data = if self.wayland {
+            self.run(&["wl-paste", "--no-newline", "--type", mime])?
+        } else {
+            self.run(&["xclip", "-selection", "clipboard", "-o", "-t", if mime == TEXT { "UTF8_STRING" } else { mime }])?
+        };
+        Ok(data.filter(|d| !d.is_empty()).map(|d| Clip { mime: mime.to_string(), data: d }))
+    }
+
+    pub fn write(&self, clip: &Clip) -> Result<(), String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        // Both tools stay alive to serve the selection (xclip) or fork to the background (wl-copy): do not wait for them.
+        let argv: Vec<&str> = if self.wayland {
+            vec!["wl-copy", "--type", &clip.mime]
+        } else {
+            vec!["xclip", "-selection", "clipboard", "-i", "-t", if clip.mime == TEXT { "UTF8_STRING" } else { &clip.mime }]
+        };
+        let mut child = Command::new(argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", argv[0]))?;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&clip.data).map_err(|e| e.to_string())?;
+        drop(stdin);
+        std::thread::spawn(move || {
+            let _ = child.wait(); // reap it without blocking the daemon
+        });
+        Ok(())
+    }
+}
+
 /// The clipboard state machine. `send` queues a link message; `poll` is called
 /// regularly from the daemon's main loop.
 pub struct ClipboardSync<SendFn>

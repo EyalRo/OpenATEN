@@ -2,8 +2,7 @@
 
 ## Requirements
 
-- Python 3.10+, `pyusb`, and the `libusb-1.0` library (Debian/Ubuntu: `libusb-1.0-0`; Fedora: `libusb1`). Keyboard and mouse forwarding also needs `evdev`,
-  which builds a C extension (Python headers) or comes from your distribution's `python-evdev` package.
+- The `openaten` binary (a release download, `nix build`, or `cargo build --release` in `rust/`) and the `libusb-1.0` library (Debian/Ubuntu: `libusb-1.0-0`; Fedora: `libusb1`). No other runtime dependencies.
 - An ATEN US3342-class switch with **both** upstream USB-C ports connected to hosts (for development you can connect both
   to two ports of the same computer).
 
@@ -40,9 +39,7 @@ If anything hangs or the switch stops answering, power-cycle it (its power and b
 ## Install and try
 
 ```sh
-pip install -e .            # or: nix develop
-# or install the command only, without a checkout:
-pipx install 'git+https://github.com/EyalRo/OpenATEN'          # add [forward] for keyboard/mouse forwarding: '...OpenATEN[forward]'
+nix build                   # binary at ./result/bin/openaten; or: cd rust && cargo build --release
 openaten list               # shows the bridge ends and their USB port paths
 openaten state              # role (H/S) and link state of each end
 openaten loopback -n 5      # packet round-trip between the two ends on this host
@@ -64,7 +61,6 @@ second when idle). Choose the computer you type on most as the master.
 ## Input forwarding (keyboard and mouse to the other computer)
 
 ```sh
-pip install evdev                                  # or: nix develop (includes it)
 openaten forward --dry-run                         # prints the HID reports; nothing is grabbed or injected
 openaten forward --max-active 600                  # real run; ctrl+alt+shift+k toggles; auto-returns control after 10 min
 ```
@@ -170,11 +166,10 @@ self-tests and `list`/`state`/`ctl` still print their results to stdout.
 ## Development checks
 
 ```sh
-pip install -e ".[dev]"
-ruff check . && mypy && pytest
+nix flake check              # or: cd rust && cargo test
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same three on Python 3.10-3.12.
+CI (`.github/workflows/ci.yml`) runs `nix flake check` and builds the Linux and Windows binaries.
 
 ## Run the daemon as a service
 

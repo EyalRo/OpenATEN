@@ -32,9 +32,9 @@ provide the same features on Linux, **without the network**, so they keep workin
 
 ```sh
 sudo install -m 0644 udev/70-openaten.rules /etc/udev/rules.d/   # then reload udev (see docs/setup.md)
-pip install -e .
-openaten list
-openaten loopback -n 5
+nix build               # or: cargo build --release (in rust/); or download a binary from the latest release
+./result/bin/openaten list
+./result/bin/openaten loopback -n 5
 ```
 
 Connect **both** upstream USB-C ports of the switch to the computer (two ports of the same machine is fine for development).

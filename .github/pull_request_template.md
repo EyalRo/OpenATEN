@@ -4,7 +4,7 @@
 
 ## How it was tested
 
-<!-- `ruff check . && mypy && pytest`, plus hardware runs (which switch/firmware) if the transport, link or HID code changed. -->
+<!-- `nix flake check`, plus hardware runs (which switch/firmware) if the transport, link or HID code changed. -->
 
 ## Checklist
 

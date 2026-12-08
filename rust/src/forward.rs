@@ -3,8 +3,11 @@
 //! edge hand-off is not ported yet). Platform runners (evdev, Windows hooks)
 //! feed it events and apply its grab/release decisions.
 
-use crate::hid::{self, Event, Translator, EV_KEY};
-use std::collections::HashSet;
+use crate::edges::EdgeSwitch;
+use crate::hid::{self, Event, Touchpad, Translator, EV_KEY};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 pub const DEFAULT_HOTKEY: &str = "ctrl+alt+shift+k";
 
@@ -92,6 +95,9 @@ pub struct Forwarder {
     pub active: bool,
     held: HashSet<u16>,
     translator: Translator,
+    pads: HashMap<u64, Touchpad>,
+    /// Edge hand-off (shared with the daemon, which asks it for entry points).
+    pub edges: Option<Rc<RefCell<EdgeSwitch>>>,
 }
 
 impl Forwarder {
@@ -116,6 +122,8 @@ impl Forwarder {
             active: false,
             held: HashSet::new(),
             translator: Translator::default(),
+            pads: HashMap::new(),
+            edges: None,
         })
     }
 
@@ -149,6 +157,11 @@ impl Forwarder {
         for r in self.translator.release_all() {
             (self.send_report)(&r);
         }
+        for pad in self.pads.values_mut() {
+            for r in pad.release_all() {
+                (self.send_report)(&r);
+            }
+        }
     }
 
     /// Apply a pending on/off request once nothing is physically held.
@@ -158,15 +171,47 @@ impl Forwarder {
         }
         if self.desired {
             self.translator = Translator::default();
+            self.pads.clear();
         }
         self.active = self.desired;
         (self.on_state)(self.active);
+        if let Some(edges) = self.edges.clone() {
+            if self.active {
+                // put the other pointer at the border we crossed
+                let reports = edges.borrow_mut().entering();
+                for r in reports {
+                    (self.send_report)(&r);
+                }
+            } else {
+                edges.borrow_mut().leaving();
+            }
+        }
     }
 
-    /// Process one batch of events from the local devices.
+    /// Process one batch of events from the local devices (a mouse or keyboard).
     pub fn handle(&mut self, events: &[Event]) {
+        self.handle_from(events, 0, false);
+    }
+
+    /// Like [`Self::handle`] with the device identity; `touchpad` marks absolute pointing devices, which keep per-device state.
+    pub fn handle_from(&mut self, events: &[Event], source: u64, touchpad: bool) {
+        let mut events: Vec<Event> = events.to_vec();
+        if let Some(edges) = self.edges.clone() {
+            if !self.desired && !self.active {
+                let mut e = edges.borrow_mut();
+                if !touchpad && e.local_motion(&events) {
+                    drop(e);
+                    self.request(true); // the pointer pushed through the border
+                    events.retain(|ev| ev.0 != hid::EV_REL); // the push itself must not move the other pointer
+                } else if touchpad && e.local_touchpad(&events, source) {
+                    drop(e);
+                    self.request(true);
+                    events.clear(); // forwarding starts with the next touch
+                }
+            }
+        }
         let mut forward: Vec<Event> = Vec::new();
-        for &(etype, code, value) in events {
+        for &(etype, code, value) in &events {
             if etype == EV_KEY && code == self.trigger && self.swallow_trigger {
                 // Only the press that toggled is swallowed (with its repeats and
                 // release): the trigger is often a typing key.
@@ -194,11 +239,20 @@ impl Forwarder {
             }
         }
         if !forward.is_empty() {
-            for r in self.translator.feed(&forward) {
+            let reports = if touchpad {
+                self.pads.entry(source).or_insert_with(Touchpad::standard).feed(&forward)
+            } else {
+                self.translator.feed(&forward)
+            };
+            for r in reports {
                 if !self.forwarding() {
                     break;
                 }
                 (self.send_report)(&r);
+                let pushed_back = self.edges.as_ref().is_some_and(|e| e.borrow_mut().remote_report(&r));
+                if pushed_back {
+                    self.request(false); // the other pointer pushed back through the border
+                }
             }
         }
         self.tick();

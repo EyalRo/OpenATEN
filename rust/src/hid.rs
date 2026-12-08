@@ -289,6 +289,164 @@ impl Translator {
     }
 }
 
+// --- touchpads (absolute devices) --------------------------------------------------------------------------------------------------
+pub const EV_ABS: u16 = 3;
+pub const ABS_X: u16 = 0;
+pub const ABS_Y: u16 = 1;
+pub const BTN_TOUCH: u16 = 0x14A;
+pub const BTN_TOOL_DOUBLETAP: u16 = 0x14D;
+
+/// Turn a touchpad's absolute finger positions into relative mouse motion, clicks and scrolling.
+///
+/// One finger moves the pointer; a short touch without movement is a left click (tap-to-click); two fingers
+/// scroll (vertical -> wheel, horizontal -> pan); the pad's own button maps to the left button.
+pub struct Touchpad {
+    speed: f64,
+    now: Box<dyn Fn() -> f64>,
+    x: i32,
+    y: i32,
+    last: Option<(i32, i32)>,
+    touching: bool,
+    fingers: u8,
+    down_at: f64,
+    travel: i32,
+    frac_x: f64,
+    frac_y: f64,
+    scroll_x: i32,
+    scroll_y: i32,
+    mouse: Mouse,
+    tap_pending: bool,
+}
+
+impl Touchpad {
+    pub const TAP_MAX_SECONDS: f64 = 0.25;
+    pub const TAP_MAX_TRAVEL: i32 = 40; // pad units
+    pub const SCROLL_UNITS_PER_STEP: i32 = 70;
+
+    pub fn new(speed: f64, now: Box<dyn Fn() -> f64>) -> Self {
+        Self {
+            speed,
+            now,
+            x: 0,
+            y: 0,
+            last: None,
+            touching: false,
+            fingers: 1,
+            down_at: 0.0,
+            travel: 0,
+            frac_x: 0.0,
+            frac_y: 0.0,
+            scroll_x: 0,
+            scroll_y: 0,
+            mouse: Mouse::default(),
+            tap_pending: false,
+        }
+    }
+
+    /// A touchpad with the default speed (0.6) and the system clock.
+    pub fn standard() -> Self {
+        let start = std::time::Instant::now();
+        Self::new(0.6, Box::new(move || start.elapsed().as_secs_f64()))
+    }
+
+    pub fn feed(&mut self, events: &[Event]) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for &(etype, code, value) in events {
+            match etype {
+                EV_ABS => match code {
+                    ABS_X => self.x = value,
+                    ABS_Y => self.y = value,
+                    _ => {}
+                },
+                EV_KEY => match code {
+                    BTN_TOUCH => self.touch(value != 0),
+                    BTN_TOOL_DOUBLETAP => {
+                        self.fingers = if value != 0 { 2 } else { 1 };
+                        self.last = None; // re-anchor so switching finger count does not jump
+                    }
+                    BTN_LEFT => {
+                        self.mouse.key_event(BTN_LEFT, value);
+                    }
+                    _ => {}
+                },
+                EV_SYN if code == SYN_REPORT => {
+                    self.motion();
+                    out.extend(self.mouse.flush());
+                    if self.tap_pending {
+                        self.tap_pending = false;
+                        out.push(vec![1, 1, 0, 0, 0]); // tap: left down...
+                        out.push(vec![1, 0, 0, 0, 0]); // ...and up
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn touch(&mut self, down: bool) {
+        if down {
+            self.touching = true;
+            self.down_at = (self.now)();
+            self.travel = 0;
+            self.last = None;
+            self.frac_x = 0.0;
+            self.frac_y = 0.0;
+        } else {
+            if self.touching && self.fingers == 1 && self.travel < Self::TAP_MAX_TRAVEL && (self.now)() - self.down_at < Self::TAP_MAX_SECONDS {
+                self.tap_pending = true;
+            }
+            self.touching = false;
+            self.last = None;
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+        }
+    }
+
+    fn motion(&mut self) {
+        if !self.touching {
+            return;
+        }
+        let Some((lx, ly)) = self.last else {
+            self.last = Some((self.x, self.y));
+            return;
+        };
+        let (dx, dy) = (self.x - lx, self.y - ly);
+        self.last = Some((self.x, self.y));
+        self.travel += dx.abs() + dy.abs();
+        if self.fingers >= 2 {
+            self.scroll_x += dx;
+            self.scroll_y += dy;
+            let steps_y = self.scroll_y / Self::SCROLL_UNITS_PER_STEP; // truncates toward zero
+            let steps_x = self.scroll_x / Self::SCROLL_UNITS_PER_STEP;
+            self.scroll_y -= steps_y * Self::SCROLL_UNITS_PER_STEP;
+            self.scroll_x -= steps_x * Self::SCROLL_UNITS_PER_STEP;
+            if steps_y != 0 {
+                self.mouse.rel_event(REL_WHEEL, -steps_y); // fingers down -> content up
+            }
+            if steps_x != 0 {
+                self.mouse.rel_event(REL_HWHEEL, steps_x);
+            }
+            return;
+        }
+        self.frac_x += dx as f64 * self.speed;
+        self.frac_y += dy as f64 * self.speed;
+        let (ix, iy) = (self.frac_x.trunc() as i32, self.frac_y.trunc() as i32);
+        self.frac_x -= ix as f64;
+        self.frac_y -= iy as f64;
+        if ix != 0 {
+            self.mouse.rel_event(REL_X, ix);
+        }
+        if iy != 0 {
+            self.mouse.rel_event(REL_Y, iy);
+        }
+    }
+
+    pub fn release_all(&mut self) -> Vec<Vec<u8>> {
+        self.mouse.release_all().into_iter().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +490,53 @@ mod tests {
     #[test]
     fn move_reports_matches_python() {
         assert_eq!(move_reports(3, -4), vec![vec![1, 0, 0, 3, 0xFC]]);
+    }
+
+    fn pad_at(t: std::rc::Rc<std::cell::Cell<f64>>) -> Touchpad {
+        Touchpad::new(1.0, Box::new(move || t.get()))
+    }
+
+    fn frame(x: i32, y: i32) -> Vec<Event> {
+        vec![(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y), (EV_SYN, SYN_REPORT, 0)]
+    }
+
+    #[test]
+    fn touchpad_one_finger_moves_the_pointer() {
+        let t = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let mut p = pad_at(t.clone());
+        p.feed(&[(EV_KEY, BTN_TOUCH, 1)]);
+        assert!(p.feed(&frame(100, 100)).is_empty()); // first sample anchors
+        let out = p.feed(&frame(110, 95));
+        assert_eq!(out, vec![vec![1, 0, 0, 10, 0xFB]]);
+    }
+
+    #[test]
+    fn touchpad_short_still_touch_is_a_tap() {
+        let t = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let mut p = pad_at(t.clone());
+        p.feed(&[(EV_KEY, BTN_TOUCH, 1)]);
+        p.feed(&frame(50, 50));
+        t.set(0.1);
+        let out = p.feed(&[(EV_KEY, BTN_TOUCH, 0), (EV_SYN, SYN_REPORT, 0)]);
+        assert_eq!(out, vec![vec![1, 1, 0, 0, 0], vec![1, 0, 0, 0, 0]]);
+    }
+
+    #[test]
+    fn touchpad_slow_touch_is_not_a_tap() {
+        let t = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let mut p = pad_at(t.clone());
+        p.feed(&[(EV_KEY, BTN_TOUCH, 1)]);
+        t.set(1.0);
+        assert!(p.feed(&[(EV_KEY, BTN_TOUCH, 0), (EV_SYN, SYN_REPORT, 0)]).is_empty());
+    }
+
+    #[test]
+    fn touchpad_two_fingers_scroll() {
+        let t = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let mut p = pad_at(t);
+        p.feed(&[(EV_KEY, BTN_TOUCH, 1), (EV_KEY, BTN_TOOL_DOUBLETAP, 1)]);
+        p.feed(&frame(0, 0));
+        let out = p.feed(&frame(0, 140)); // two steps down -> wheel -2
+        assert_eq!(out, vec![vec![1, 0, 0xFE, 0, 0]]);
     }
 }

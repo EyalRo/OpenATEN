@@ -221,7 +221,7 @@ pub type EndsFind = Box<dyn FnMut() -> Vec<Box<dyn End>>>;
 pub type LinkMake =
     Box<dyn FnMut(Box<dyn End>, bool, Box<dyn FnMut(u32, u32, &[u8]) + Send>, Box<dyn FnMut(&str) + Send>) -> Box<dyn Link>>;
 pub type ClipboardMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn ClipboardLike>>;
-type TransfersMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn TransfersLike>>;
+pub type TransfersMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn TransfersLike>>;
 pub type HotplugMake = Box<dyn FnMut(Box<dyn FnMut(&str) + Send>) -> Box<dyn HotplugSource>>;
 
 /// The claimed bridge end, shared with the runner's report closure and the
@@ -900,7 +900,8 @@ impl Daemon {
             self.hotplug_handle = Some(mk(cb));
         }
         self.publish(true);
-        while !*self.stop_flag.lock().unwrap() {
+        crate::signals::install();
+        while !*self.stop_flag.lock().unwrap() && !crate::signals::requested() {
             self.run_once(0.1);
         }
         if let Some(mut h) = self.hotplug_handle.take() {

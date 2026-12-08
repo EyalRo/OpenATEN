@@ -5,11 +5,11 @@ until the daemon runs in role mode. They need the daemon in role mode (`openaten
 
 | Channel | Used for | Module |
 |---|---|---|
-| 1 | hand-off control (JSON) | `control.py` |
-| 2 | clipboard | `clipboard.py` |
-| 3 | files | `transfer.py` |
+| 1 | hand-off control (JSON) | `control.rs` |
+| 2 | clipboard | `clipboard.rs` |
+| 3 | files | `transfer.rs` |
 
-Channels 2 and 3 share one framing (`appmsg.py`): a 4-byte big-endian header length, a UTF-8 JSON header, then the raw payload. The header always has
+Channels 2 and 3 share one framing (`appmsg.rs`): a 4-byte big-endian header length, a UTF-8 JSON header, then the raw payload. The header always has
 `kind` and `v` (the protocol version, currently 1). Messages that are malformed, have no string `kind`, or have a newer `v` are dropped.
 
 ## Clipboard (`openaten daemon --clipboard`)
