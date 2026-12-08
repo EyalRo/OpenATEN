@@ -253,7 +253,7 @@ pub struct WinRunner {
 }
 
 impl WinRunner {
-    pub fn new(send: Box<dyn FnMut(&[u8]) -> bool>, hotkey: &str) -> Result<Self, String> {
+    pub fn new(send: Box<dyn FnMut(&[u8]) -> bool>, hotkey: &str, bridge_present: Box<dyn Fn() -> bool>) -> Result<Self, String> {
         let error = Rc::new(RefCell::new(None));
         let abort = Rc::new(Cell::new(false));
         let send = Rc::new(RefCell::new(send));
@@ -268,8 +268,17 @@ impl WinRunner {
             }
         });
         let on_state: Box<dyn FnMut(bool)> = Box::new(|grabbed| GRAB.store(grabbed, Ordering::SeqCst));
-        let fwd = Forwarder::new(report, hotkey, on_state, Box::new(keys_down))?;
+        let fwd = Forwarder::new(report, hotkey, on_state, Box::new(keys_down), bridge_present)?;
         Ok(Self { fwd, rx: None, thread_id: 0, thread: None, hotkey: hotkey.to_string(), error, abort })
+    }
+}
+
+impl WinRunner {
+    /// Surface a refused "turn on" (no bridge connected) in the status instead of failing silently.
+    fn note_refusal(&mut self) {
+        if self.fwd.take_refused() {
+            *self.error.borrow_mut() = Some("no bridge connected: forwarding not started".to_string());
+        }
     }
 }
 
@@ -306,6 +315,7 @@ impl Runner for WinRunner {
             *self.error.borrow_mut() = None;
         }
         self.fwd.request(on);
+        self.note_refusal();
     }
 
     fn status(&self) -> RunnerStatus {
@@ -338,6 +348,7 @@ impl Runner for WinRunner {
             self.fwd.handle(&batch);
         }
         self.fwd.tick();
+        self.note_refusal();
         if self.abort.get() {
             self.abort.set(false);
             self.fwd.request(false);

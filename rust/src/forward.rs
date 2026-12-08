@@ -77,11 +77,14 @@ pub fn parse_hotkey(spec: &str) -> Result<(HashSet<u16>, u16), String> {
 /// while forwarding is on. Turning forwarding on or off is deferred until every
 /// key and button is physically up, so the local desktop never sees a stuck
 /// modifier. `on_state(grabbed)` fires when input should actually be grabbed or
-/// released; call [`Forwarder::tick`] periodically.
+/// released; call [`Forwarder::tick`] periodically. `can_enable` is consulted before forwarding
+/// turns on: when it returns false (no bridge connected) the request is refused and local input is left alone.
 pub struct Forwarder {
     send_report: Box<dyn FnMut(&[u8])>,
     on_state: Box<dyn FnMut(bool)>,
     keys_down: Box<dyn Fn() -> bool>,
+    can_enable: Box<dyn Fn() -> bool>,
+    refused: bool,
     chord: HashSet<u16>,
     trigger: u16,
     swallow_trigger: bool,
@@ -97,12 +100,15 @@ impl Forwarder {
         hotkey: &str,
         on_state: Box<dyn FnMut(bool)>,
         keys_down: Box<dyn Fn() -> bool>,
+        can_enable: Box<dyn Fn() -> bool>,
     ) -> Result<Self, String> {
         let (chord, trigger) = parse_hotkey(hotkey)?;
         Ok(Self {
             send_report,
             on_state,
             keys_down,
+            can_enable,
+            refused: false,
             chord,
             trigger,
             swallow_trigger: false,
@@ -113,12 +119,22 @@ impl Forwarder {
         })
     }
 
+    /// True (once) if a request to turn forwarding on was refused by the `can_enable` guard.
+    pub fn take_refused(&mut self) -> bool {
+        std::mem::take(&mut self.refused)
+    }
+
     pub fn forwarding(&self) -> bool {
         self.desired && self.active
     }
 
     pub fn request(&mut self, on: bool) {
         if on == self.desired {
+            return;
+        }
+        // Never grab the local input when there is nowhere to send it: the user would be locked out.
+        if on && !(self.can_enable)() {
+            self.refused = true;
             return;
         }
         self.desired = on;
@@ -209,6 +225,10 @@ mod tests {
     use std::rc::Rc;
 
     fn fwd() -> (Forwarder, Rc<RefCell<Vec<Vec<u8>>>>, Rc<RefCell<Vec<bool>>>) {
+        fwd_with(Box::new(|| true))
+    }
+
+    fn fwd_with(can_enable: Box<dyn Fn() -> bool>) -> (Forwarder, Rc<RefCell<Vec<Vec<u8>>>>, Rc<RefCell<Vec<bool>>>) {
         let reports = Rc::new(RefCell::new(Vec::new()));
         let states = Rc::new(RefCell::new(Vec::new()));
         let (r, s) = (reports.clone(), states.clone());
@@ -217,6 +237,7 @@ mod tests {
             "ctrl+alt+shift+k",
             Box::new(move |g| s.borrow_mut().push(g)),
             Box::new(|| false),
+            can_enable,
         )
         .unwrap();
         (f, reports, states)
@@ -280,5 +301,33 @@ mod tests {
         assert_eq!(reports.borrow().last().unwrap(), &vec![2, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(*states.borrow(), vec![true, false]);
         assert!(!f.active && !f.desired);
+    }
+
+    #[test]
+    fn refuses_to_grab_input_without_a_bridge() {
+        let (mut f, reports, states) = fwd_with(Box::new(|| false));
+        press_chord(&mut f);
+        release_chord(&mut f);
+        assert!(!f.desired && !f.active, "forwarding must stay off");
+        assert!(states.borrow().is_empty(), "the local input must never be grabbed");
+        assert!(reports.borrow().is_empty());
+        assert!(f.take_refused());
+        assert!(!f.take_refused(), "the refusal is reported once");
+        f.request(true);
+        assert!(f.take_refused(), "ctl on is refused too");
+    }
+
+    #[test]
+    fn turning_off_is_never_refused() {
+        let flag = Rc::new(std::cell::Cell::new(true));
+        let f2 = flag.clone();
+        let (mut f, _r, states) = fwd_with(Box::new(move || f2.get()));
+        press_chord(&mut f);
+        release_chord(&mut f);
+        assert!(f.active);
+        flag.set(false); // bridge unplugged
+        f.request(false);
+        assert!(!f.active && !f.desired);
+        assert_eq!(*states.borrow(), vec![true, false]);
     }
 }

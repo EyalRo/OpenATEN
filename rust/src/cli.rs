@@ -398,7 +398,7 @@ pub fn cmd_daemon(args: &Args) -> i32 {
     #[cfg(windows)]
     let make_runner: daemon::RunnerMake = {
         let hotkey = args.hotkey.clone();
-        Box::new(move |send| match crate::win::WinRunner::new(send, &hotkey) {
+        Box::new(move |send| match crate::win::WinRunner::new(send, &hotkey, Box::new(|| !crate::usb::find_ends().is_empty())) {
             Ok(r) => Box::new(r) as Box<dyn daemon::Runner>,
             Err(e) => {
                 eprintln!("openaten: cannot start input capture: {e}");
