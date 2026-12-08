@@ -332,6 +332,9 @@ impl Runner for WinRunner {
             }
         }
         if !batch.is_empty() {
+            if std::env::var_os("OPENATEN_TRACE").is_some() {
+                eprintln!("batch {batch:?} desired={} active={}", self.fwd.desired, self.fwd.active);
+            }
             self.fwd.handle(&batch);
         }
         self.fwd.tick();
