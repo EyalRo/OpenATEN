@@ -221,7 +221,7 @@ pub type EndsFind = Box<dyn FnMut() -> Vec<Box<dyn End>>>;
 pub type LinkMake =
     Box<dyn FnMut(Box<dyn End>, bool, Box<dyn FnMut(u32, u32, &[u8]) + Send>, Box<dyn FnMut(&str) + Send>) -> Box<dyn Link>>;
 pub type ClipboardMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn ClipboardLike>>;
-type TransfersMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn TransfersLike>>;
+pub type TransfersMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn TransfersLike>>;
 pub type HotplugMake = Box<dyn FnMut(Box<dyn FnMut(&str) + Send>) -> Box<dyn HotplugSource>>;
 
 /// The claimed bridge end, shared with the runner's report closure and the

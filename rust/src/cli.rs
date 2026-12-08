@@ -441,6 +441,20 @@ pub fn cmd_daemon(args: &Args) -> i32 {
         None
     };
     let (make_clipboard, hotplug) = platform_services(args);
+    let receive_dir = args.receive_dir.clone();
+    let make_transfers: Option<daemon::TransfersMake> = Some(Box::new(move |send| {
+        Box::new(daemon::TransfersBox {
+            inner: crate::transfer::TransferManager::new(
+                send,
+                receive_dir.clone(),
+                crate::transfer::MAX_SIZE,
+                crate::transfer::CHUNK,
+                crate::transfer::WINDOW,
+                crate::transfer::IDLE_TIMEOUT,
+                Box::new(crate::link::now_mono),
+            ),
+        }) as Box<dyn daemon::TransfersLike>
+    }));
     let mut d = daemon::Daemon::new(
         dir,
         make_runner,
@@ -450,7 +464,7 @@ pub fn cmd_daemon(args: &Args) -> i32 {
         args.role.clone(),
         make_link,
         make_clipboard,
-        None, // make_transfers
+        make_transfers,
         Box::new(shared),
         hotplug,
     );
@@ -558,17 +572,46 @@ fn platform_services(args: &Args) -> (Option<daemon::ClipboardMake>, Option<daem
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = args; // the Linux clipboard backend (wl-clipboard / xclip) is not wired yet
+        let clip = args.clipboard.then(|| {
+            Box::new(|send: Box<dyn FnMut(&[u8]) -> bool>| match crate::clipboard::CommandBackend::detect() {
+                Some(b) => {
+                    let b = Rc::new(b);
+                    let (r, w) = (b.clone(), b);
+                    Box::new(daemon::ClipboardBox {
+                        inner: crate::clipboard::ClipboardSync::new(
+                            send,
+                            Box::new(move || r.read()),
+                            Box::new(move |c| w.write(c)),
+                            crate::clipboard::MAX_BYTES,
+                            0.5,
+                            Box::new(crate::link::now_mono),
+                        ),
+                    }) as Box<dyn daemon::ClipboardLike>
+                }
+                None => Box::new(NoClipboard) as Box<dyn daemon::ClipboardLike>,
+            }) as daemon::ClipboardMake
+        });
         let hot: Option<daemon::HotplugMake> = Some(Box::new(|cb| match crate::linux::NetlinkSource::start(cb) {
             Some(s) => Box::new(s) as Box<dyn daemon::HotplugSource>,
             None => Box::new(NoHotplug),
         }));
-        (None, hot)
+        (clip, hot)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = args;
         (None, None)
+    }
+}
+
+/// Stand-in when no clipboard tool is installed: the daemon runs without clipboard sharing.
+#[allow(dead_code)]
+struct NoClipboard;
+impl daemon::ClipboardLike for NoClipboard {
+    fn poll(&mut self) {}
+    fn on_message(&mut self, _header: &Value, _payload: &[u8]) {}
+    fn enabled(&self) -> bool {
+        false
     }
 }
 
