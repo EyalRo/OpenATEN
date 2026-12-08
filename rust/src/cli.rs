@@ -41,6 +41,11 @@ pub struct Args {
     pub receive_dir: Option<PathBuf>,
     // send
     pub files: Vec<String>,
+    // loopback / link / forward
+    pub count: u32,
+    pub mib: usize,
+    pub timeout: f64,
+    pub dry_run: bool,
     // ctl
     pub command: String,
 }
@@ -57,6 +62,10 @@ impl Default for Args {
             role: None,
             screens: None,
             warp: "none".to_string(),
+            count: 5,
+            mib: 8,
+            timeout: 60.0,
+            dry_run: false,
             clipboard: true,
             receive_dir: None,
             files: Vec::new(),
@@ -231,7 +240,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     }
     match args.cmd.as_str() {
         "list" | "state" => {}
-        "daemon" | "layout" | "warp-test" => {
+        "daemon" | "layout" | "warp-test" | "forward" | "loopback" | "link" => {
             while i < argv.len() {
                 let a = &argv[i];
                 match a.as_str() {
@@ -281,6 +290,19 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                         }
                         args.warp = argv[i].clone();
                     }
+                    "--count" | "-n" => {
+                        i += 1;
+                        args.count = argv.get(i).and_then(|v| v.parse().ok()).ok_or("--count needs a number")?;
+                    }
+                    "--mib" => {
+                        i += 1;
+                        args.mib = argv.get(i).and_then(|v| v.parse().ok()).ok_or("--mib needs a number")?;
+                    }
+                    "--timeout" => {
+                        i += 1;
+                        args.timeout = argv.get(i).and_then(|v| v.parse().ok()).ok_or("--timeout needs a number")?;
+                    }
+                    "--dry-run" => args.dry_run = true,
                     "--no-clipboard" => args.clipboard = false,
                     "--clipboard" => args.clipboard = true,
                     "--receive-dir" => {
@@ -376,6 +398,9 @@ pub fn run(argv: &[String]) -> i32 {
         "send" => cmd_send(&args),
         "daemon" => cmd_daemon(&args),
         "layout" => cmd_layout(&args),
+        "loopback" => crate::selftest::cmd_loopback(args.count),
+        "link" => crate::selftest::cmd_link(args.role.as_deref(), args.mib, args.timeout),
+        "forward" => cmd_forward(&args),
         "warp-test" => cmd_warp_test(&args),
         _ => EXIT_USAGE,
     }
@@ -620,6 +645,65 @@ impl daemon::ClipboardLike for NoClipboard {
 struct NoHotplug;
 impl daemon::HotplugSource for NoHotplug {
     fn stop(&mut self) {}
+}
+
+/// Forward this computer's keyboard and mouse to the other computer (hotkey toggles) without the daemon.
+fn cmd_forward(args: &Args) -> i32 {
+    let mut devs = crate::usb::find_ends();
+    devs.sort_by_key(|d| (d.bus_number(), crate::usb::port_path(d)));
+    if let Some(p) = &args.port {
+        devs.retain(|d| &crate::usb::port_path(d) == p);
+    }
+    let end: Option<crate::usb::BridgeEnd> = if args.dry_run {
+        None
+    } else {
+        let Some(dev) = devs.into_iter().next() else {
+            eprintln!("openaten: no bridge end found (see `openaten list`)");
+            return 1;
+        };
+        match crate::usb::BridgeEnd::open(dev) {
+            Ok(e) => Some(e), // claim only the end we inject through; the other one stays free
+            Err(e) => {
+                eprintln!("openaten: cannot open the bridge end: {e}");
+                return 1;
+            }
+        }
+    };
+    let edges = match load_edges(args) {
+        Ok(e) => e,
+        Err(msg) => {
+            eprintln!("openaten: {msg}");
+            return 1;
+        }
+    };
+    if let (Some(e), Some(_)) = (&edges, &end) {
+        e.borrow_mut().warp = None;
+    }
+    let end = Rc::new(RefCell::new(end));
+    let sink = end.clone();
+    let dry = args.dry_run;
+    let send: Box<dyn FnMut(&[u8]) -> bool> = Box::new(move |r| match sink.borrow_mut().as_mut() {
+        Some(e) => e.hid(r).is_ok(),
+        None => {
+            if dry {
+                println!("report {}", r.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "));
+            }
+            true
+        }
+    });
+    let max_active = (args.max_active > 0.0).then_some(args.max_active);
+    let mut runner = platform_runner(send, &args.hotkey, max_active, edges);
+    if !runner.open() {
+        eprintln!("openaten: no input devices to forward");
+        return 1;
+    }
+    crate::signals::install();
+    eprintln!("openaten: forwarding is off; press {} to toggle, Ctrl-C to quit", args.hotkey);
+    while !crate::signals::requested() {
+        runner.step(0.25);
+    }
+    runner.close();
+    0
 }
 
 /// Print the borders derived from the screen layout.

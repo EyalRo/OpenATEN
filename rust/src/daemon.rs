@@ -900,7 +900,8 @@ impl Daemon {
             self.hotplug_handle = Some(mk(cb));
         }
         self.publish(true);
-        while !*self.stop_flag.lock().unwrap() {
+        crate::signals::install();
+        while !*self.stop_flag.lock().unwrap() && !crate::signals::requested() {
             self.run_once(0.1);
         }
         if let Some(mut h) = self.hotplug_handle.take() {

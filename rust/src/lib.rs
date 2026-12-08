@@ -18,6 +18,8 @@ pub mod link;
 pub mod log;
 pub mod outputs;
 pub mod protocol;
+pub mod selftest;
+pub mod signals;
 pub mod transfer;
 pub mod usb;
 pub mod warp;
