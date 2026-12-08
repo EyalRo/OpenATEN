@@ -23,6 +23,9 @@ getrandom = "0.2"
 libc = "0.2"
 rusb = "0.9"
 
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
+
 [profile.release]
 lto = true
 strip = true

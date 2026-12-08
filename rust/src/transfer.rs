@@ -1019,6 +1019,20 @@ fn walk_files(root: &Path) -> std::io::Result<Vec<(PathBuf, Vec<String>)>> {
     Ok(out)
 }
 
+#[cfg(windows)]
+fn disk_free(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut avail = 0u64;
+    let (mut total, mut free) = (0u64, 0u64);
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    (ok != 0).then_some(avail)
+}
+
+#[cfg(unix)]
 fn disk_free(path: &Path) -> Option<u64> {
     #[repr(C)]
     struct Statfs {
@@ -1047,9 +1061,13 @@ fn disk_free(path: &Path) -> Option<u64> {
 }
 
 fn open_excl(path: &Path) -> Option<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true).mode(0o600);
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
     opts.open(path).ok()
 }
 
