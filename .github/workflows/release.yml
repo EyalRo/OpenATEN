@@ -60,3 +60,22 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+
+  # Attaches the cross-compiled Windows build of the Rust core to the release.
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+      - run: nix build .#rust-core-windows --print-build-logs
+      - name: Package
+        run: |
+          mkdir openaten-windows
+          cp -L result/bin/openaten.exe result/bin/libusb-1.0.dll openaten-windows/
+          (cd openaten-windows && zip -q ../openaten-windows-x86_64-${GITHUB_REF_NAME}.zip *)
+      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          files: openaten-windows-x86_64-*.zip

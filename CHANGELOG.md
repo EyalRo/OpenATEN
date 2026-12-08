@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 - Rust core port (`rust/`, crate `openaten-core`): a standalone Rust reimplementation of the core daemon and CLI (wire protocol, reliable link, application protocols, config, `list`/`state`/`daemon`/`send`/`ctl`), 105 unit tests run with no hardware. The hardware-bound layer stays Python and plugs in through injected traits. See [docs/rust.md](docs/rust.md).
 - Windows port of the Rust core (`nix build .#rust-core-windows`, cross-compiled with mingw): keyboard/mouse capture with low-level hooks and Raw Input, `SetCursorPos` pointer warp, text clipboard, polled hotplug, AF_UNIX control socket under `%LOCALAPPDATA%\openaten`. `hid.rs` and `forward.rs` port the HID translator and the hotkey `Forwarder` to Rust for all platforms. See [docs/windows.md](docs/windows.md).
+- CI builds the Windows binaries (`openaten.exe`, `libusb-1.0.dll`) and uploads them as the `openaten-windows-x86_64` artifact; tagged releases attach them as a zip.
 - Forwarding refuses to turn on when no bridge is connected (Windows runner), instead of grabbing the local keyboard with nowhere to send it.
 
 ## 0.2.1 - 2026-10-19
