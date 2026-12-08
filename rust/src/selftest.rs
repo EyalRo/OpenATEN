@@ -214,7 +214,7 @@ pub fn cmd_link(role: Option<&str>, mib: usize, timeout: f64) -> i32 {
     slave.start();
     master.start();
     let mut big = vec![0u8; mib << 20];
-    let _ = getrandom::getrandom(&mut big);
+    let _ = getrandom::fill(&mut big);
     let (small_m, small_s) = (b"hello from master".to_vec(), b"hello from slave".to_vec());
     let t0 = now_mono();
     master.send(1, &small_m);
