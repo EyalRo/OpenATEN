@@ -3,22 +3,11 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   outputs = { self, nixpkgs }:
     let
-      project = (builtins.fromTOML (builtins.readFile ./pyproject.toml)).project;
+      version = (builtins.fromTOML (builtins.readFile ./rust/Cargo.toml)).package.version;  # single source of truth: rust/Cargo.toml
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
     in {
       packages = forAll (pkgs: rec {
-        default = pkgs.python3Packages.buildPythonApplication {
-          pname = "openaten";
-          version = project.version;  # single source of truth: pyproject.toml
-          pyproject = true;
-          src = self;
-          build-system = [ pkgs.python3Packages.setuptools ];
-          dependencies = [ pkgs.python3Packages.pyusb pkgs.python3Packages.evdev ];
-          makeWrapperArgs = [ "--prefix" "LD_LIBRARY_PATH" ":" (pkgs.lib.makeLibraryPath [ pkgs.libusb1 ]) ];
-          nativeCheckInputs = [ pkgs.python3Packages.pytestCheckHook pkgs.python3Packages.hypothesis ];
-          meta.mainProgram = "openaten";
-        };
         # The tray icon and setup window app: a ksni (StatusNotifierItem) tray that follows the daemon's status file; left-click opens a GTK4 window.
         # `cargo test` runs in the build; the icons are installed so hosts that resolve themed icon names find them.
         panel = pkgs.rustPlatform.buildRustPackage {
@@ -39,21 +28,22 @@
           '';
           meta.mainProgram = "openaten-panel";
         };
-        # Rust core port (`openaten` Rust binary): the non-hardware core of OpenATEN, ported to Rust. Hardware seams (USB, evdev,
-        # uinput, netlink) are stubbed behind traits, so `cargo test` runs the 105-test suite with no hardware attached.
-        rust-core = pkgs.rustPlatform.buildRustPackage {
-          pname = "openaten-core";
-          version = (builtins.fromTOML (builtins.readFile ./rust/Cargo.toml)).package.version;
+        # The `openaten` binary: USB bridge transport, link, daemon and CLI, with evdev capture, the uinput warp and netlink hotplug on Linux.
+        # `cargo test` runs in the build; none of the tests need hardware.
+        default = pkgs.rustPlatform.buildRustPackage {
+          pname = "openaten";
+          inherit version;
           src = ./rust;
           cargoLock.lockFile = ./rust/Cargo.lock;
           nativeBuildInputs = [ pkgs.pkg-config ];
           buildInputs = [ pkgs.libusb1 ];
           meta.mainProgram = "openaten";
         };
+        rust-core = default;
         # Windows build of the Rust core, cross-compiled from Linux (mingw-w64). libusb comes from the cross package set.
         rust-core-windows = pkgs.pkgsCross.mingwW64.rustPlatform.buildRustPackage {
           pname = "openaten-core-windows";
-          version = (builtins.fromTOML (builtins.readFile ./rust/Cargo.toml)).package.version;
+          inherit version;
           src = ./rust;
           cargoLock.lockFile = ./rust/Cargo.lock;
           nativeBuildInputs = [ pkgs.pkgsCross.mingwW64.buildPackages.pkg-config ];
@@ -61,15 +51,23 @@
           doCheck = false;  # test binaries are Windows executables; they run in the Windows VM instead
           meta.mainProgram = "openaten";
         };
-        # Border strips (`openaten strip`): GTK4 + gtk4-layer-shell. gtk4-layer-shell must be preloaded before libwayland-client, so this
-        # lives in its own wrapper instead of slowing down the daemon.
-        strip =
-          let py = pkgs.python3.withPackages (p: [ p.pygobject3 (p.toPythonModule default) ]);
-          in pkgs.writeShellScriptBin "openaten-strip" ''
-            export GI_TYPELIB_PATH=${pkgs.lib.makeSearchPath "lib/girepository-1.0" (map pkgs.lib.getLib (with pkgs; [ gtk4 gtk4-layer-shell glib gobject-introspection cairo pango gdk-pixbuf graphene harfbuzz ]))}
-            export LD_PRELOAD=${pkgs.gtk4-layer-shell}/lib/libgtk4-layer-shell.so''${LD_PRELOAD:+:$LD_PRELOAD}
-            exec ${py}/bin/python -m openaten strip "$@"
+        # Border strips (`openaten-strip`): GTK4 + gtk4-layer-shell. gtk4-layer-shell must be preloaded before libwayland-client, so the
+        # binary is wrapped; it lives in its own package instead of slowing down (or adding GTK to) the daemon.
+        strip = pkgs.rustPlatform.buildRustPackage {
+          pname = "openaten-strip";
+          inherit version;
+          src = ./rust;
+          cargoLock.lockFile = ./rust/Cargo.lock;
+          buildFeatures = [ "strip" ];
+          cargoBuildFlags = [ "--bin" "openaten-strip" ];
+          doCheck = false;  # the core package runs the tests
+          nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook4 ];
+          buildInputs = [ pkgs.libusb1 pkgs.gtk4 pkgs.gtk4-layer-shell ];
+          preFixup = ''
+            gappsWrapperArgs+=(--prefix LD_PRELOAD : ${pkgs.gtk4-layer-shell}/lib/libgtk4-layer-shell.so)
           '';
+          meta.mainProgram = "openaten-strip";
+        };
       });
       # NixOS module: `imports = [ openaten.nixosModules.default ]; services.openaten = { enable = true; role = "master"; users = [ "me" ]; };`
       nixosModules.default = { config, lib, pkgs, ... }:
@@ -157,6 +155,7 @@
       checks = forAll (pkgs: {
         # `nix flake check` only evaluates packages, so build the default one here: that runs the test suite inside the Nix build.
         package = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        strip = self.packages.${pkgs.stdenv.hostPlatform.system}.strip;  # the GTK4 border-strip helper must keep compiling
         panel = self.packages.${pkgs.stdenv.hostPlatform.system}.panel;  # builds the tray app and runs its cargo tests
         rust-core = self.packages.${pkgs.stdenv.hostPlatform.system}.rust-core;  # builds the Rust port and runs its cargo tests
         nixos-module-eval =
@@ -188,9 +187,8 @@
       });
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ (pkgs.python3.withPackages (p: [ p.pyusb p.pytest p.evdev p.hypothesis ])) pkgs.libusb1 pkgs.cargo pkgs.rustc pkgs.pkg-config ];
+          packages = [ pkgs.libusb1 pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.pkg-config ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.libusb1 ];
-          PYTHONPATH = "src";
         };
       });
     };

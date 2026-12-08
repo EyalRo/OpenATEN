@@ -284,6 +284,16 @@ impl EdgeSwitch {
         &self.keys
     }
 
+    /// The borders as `(edge seen from here, edge seen from the other computer)`, in the order of [`Self::keys`].
+    pub fn pairs(&self) -> &[(Edge, Edge)] {
+        &self.pairs
+    }
+
+    /// This computer's screens.
+    pub fn local_screens(&self) -> &[Screen] {
+        &self.local.screens
+    }
+
     /// Bounding box (left, top, right, bottom) of this computer's screens.
     pub fn local_box(&self) -> (f64, f64, f64, f64) {
         let b = self.local.bounds;
