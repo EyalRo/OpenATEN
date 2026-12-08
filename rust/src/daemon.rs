@@ -220,9 +220,9 @@ pub type RunnerMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn Ru
 pub type EndsFind = Box<dyn FnMut() -> Vec<Box<dyn End>>>;
 pub type LinkMake =
     Box<dyn FnMut(Box<dyn End>, bool, Box<dyn FnMut(u32, u32, &[u8]) + Send>, Box<dyn FnMut(&str) + Send>) -> Box<dyn Link>>;
-type ClipboardMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn ClipboardLike>>;
+pub type ClipboardMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn ClipboardLike>>;
 type TransfersMake = Box<dyn FnMut(Box<dyn FnMut(&[u8]) -> bool>) -> Box<dyn TransfersLike>>;
-type HotplugMake = Box<dyn FnMut(Box<dyn FnMut(&str)>) -> Box<dyn HotplugSource>>;
+pub type HotplugMake = Box<dyn FnMut(Box<dyn FnMut(&str) + Send>) -> Box<dyn HotplugSource>>;
 
 /// The claimed bridge end, shared with the runner's report closure and the
 /// control threads so no self-referential borrow is needed.
@@ -893,7 +893,7 @@ impl Daemon {
         self.start_server();
         if let Some(mut mk) = self.hotplug.take() {
             let commands = self.commands.clone();
-            let cb: Box<dyn FnMut(&str)> = Box::new(move |a| {
+            let cb: Box<dyn FnMut(&str) + Send> = Box::new(move |a| {
                 let action = a.to_string();
                 commands.lock().unwrap().push_back(Command::Hotplug(action));
             });
