@@ -1,6 +1,6 @@
 [package]
 name = "openaten-core"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "Open tooling for the host-to-host bridge in ATEN US3342-class USB-C sharing switches (core daemon + CLI)"
 license = "MIT"
